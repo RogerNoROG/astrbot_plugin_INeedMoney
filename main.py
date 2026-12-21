@@ -33,8 +33,39 @@ DEROUTER_BASE_URL = "https://cf-api.derouter.ai"
 DEROUTER_ACCOUNT_ENDPOINT = "/balance"
 DEROUTER_CUSTOMER_ENDPOINT = "/sub-key/balance"
 DEROUTER_CURRENCY = "USD"
+DEROUTER_CHAT_BASE_URL = "https://api.derouter.ai/openai/v1"
+ALERT_STATE_FILE = __file__.rsplit("/", 1)[0] + "/alert_state.json"
+DEFAULT_BUDGET_ALERT_MESSAGE = (
+    "[预算告警]" + chr(10) +
+    "{account_name} 的 {model} 请求被网关拒了：402 budget_exceeded" + chr(10) +
+    "{detail}" + chr(10) +
+    "余额看着还有，但不够一次 {model} 的最坏成本，充钱或者换便宜模型。"
+)
 REQUEST_TIMEOUT_SECONDS = 15
 
+
+
+def _persona_prompt_text(persona) -> str | None:
+    """兼容 dict / Personality 两种形态，取出人格的 system prompt。"""
+    if persona is None:
+        return None
+    if isinstance(persona, Mapping):
+        for key in ("prompt", "system_prompt"):
+            value = persona.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        return None
+    for attr in ("prompt", "system_prompt"):
+        value = getattr(persona, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value
+    try:
+        value = persona["prompt"]
+        if isinstance(value, str) and value.strip():
+            return value
+    except (KeyError, TypeError, IndexError):
+        pass
+    return None
 
 class BalanceQueryError(RuntimeError):
     """A user-actionable error while reading a provider balance."""
@@ -54,7 +85,7 @@ class INeedMoneyPlugin(Star):
         self.config = config
         self._polling_task: asyncio.Task | None = None
         self._check_lock = asyncio.Lock()
-        self._last_alert_at: dict[str, float] = {}
+        self._last_alert_at: dict[str, float] = self._load_alert_state()
         self._last_balances: dict[str, Decimal] = {}
         self._last_query_errors: dict[str, str] = {}
         self._low_balance_states: dict[str, bool] = {}
@@ -88,10 +119,10 @@ class INeedMoneyPlugin(Star):
             yield event.plain_result(self._no_provider_text())
             return
 
-        threshold = self._decimal_config("low_balance_threshold")
         sections: list[str] = []
         for provider in providers:
             try:
+                threshold = self._threshold_for(provider)
                 balance = await self._query_provider_balance(provider)
             except BalanceQueryError as exc:
                 self._last_query_errors[provider] = str(exc)
@@ -128,7 +159,11 @@ class INeedMoneyPlugin(Star):
                 )
             )
             self._append_receipt_images(chain)
-            yield event.chain_result(chain)
+            # AstrBot 4.30 的 chain_result 只收组件列表（内部会 len(result.chain)）；
+            # 传 MessageChain 对象会触发 TypeError: object of type 'MessageChain' has no len()
+            yield event.chain_result(
+                chain.chain if isinstance(chain, MessageChain) else chain
+            )
 
     @filter.command("余额恢复测试")
     async def test_recovery_in_chat(self, event: AstrMessageEvent):
@@ -192,9 +227,13 @@ class INeedMoneyPlugin(Star):
             yield event.plain_result(self._no_provider_text())
             return
 
-        threshold = self._decimal_config("low_balance_threshold")
         sections: list[str] = []
         for provider in providers:
+            try:
+                threshold = self._threshold_for(provider)
+            except BalanceQueryError as exc:
+                sections.append(f"{self._provider_label(provider)}：阈值配置无效（{exc}）")
+                continue
             error = self._last_query_errors.get(provider)
             balance = self._last_balances.get(provider)
             if error:
@@ -212,7 +251,31 @@ class INeedMoneyPlugin(Star):
                 )
         yield event.plain_result("\n\n".join(sections))
 
+    async def _notify_session(self,session,chain):
+        # Do not upload receipts or resend to groups the account has left.
+        parts=session.split(":",2)
+        if len(parts)==3 and parts[1]=="GroupMessage" and parts[2].isdigit():
+            try:
+                adapter=self.context.get_platform_inst(parts[0])
+                client=adapter.get_client()
+                groups=await asyncio.wait_for(client.call_action("get_group_list"),timeout=5)
+                if isinstance(groups,list) and all(isinstance(g,dict) and g.get("group_id") for g in groups):
+                    if not any(str(g["group_id"])==parts[2] for g in groups):
+                        logger.warning("Balance alert skipped: configured group not joined, ending %s", parts[2][-4:])
+                        return False
+            except Exception as exc:
+                logger.warning("Group list unavailable (%s); checking delivery normally",type(exc).__name__)
+        try:
+            return await self.context.send_message(session,chain)
+        except Exception as exc:
+            if "verify identify fail" not in str(exc).lower():
+                raise
+            logger.warning("Balance alert rejected by QQ identity check, ending %s; check membership and permissions",session[-4:])
+            return False
+
     async def _poll_loop(self) -> None:
+        # A hot reload should not immediately repeat the scheduled notification.
+        await asyncio.sleep(self._poll_interval_seconds() if self._enabled() else 60)
         while True:
             try:
                 if self._enabled():
@@ -232,16 +295,13 @@ class INeedMoneyPlugin(Star):
                     "Balance monitor is enabled, but no provider switch is turned on."
                 )
                 return
-            try:
-                threshold = self._decimal_config("low_balance_threshold")
-                if threshold < 0:
-                    raise BalanceQueryError("配置项 low_balance_threshold 不能小于 0")
-            except BalanceQueryError as exc:
-                logger.warning("Balance monitor configuration is invalid: %s", exc)
-                return
-
             for provider in providers:
                 label = self._provider_label(provider)
+                try:
+                    threshold = self._threshold_for(provider)
+                except BalanceQueryError as exc:
+                    logger.warning("Balance monitor configuration is invalid: %s", exc)
+                    continue
                 try:
                     balance = await self._query_provider_balance(provider)
                 except BalanceQueryError as exc:
@@ -250,6 +310,10 @@ class INeedMoneyPlugin(Star):
                     continue
                 self._last_balances[provider] = balance
                 self._last_query_errors.pop(provider, None)
+                try:
+                    await self._check_budget_probe(provider)
+                except Exception:
+                    logger.exception("Budget probe failed for %s.", label)
 
                 if balance >= threshold:
                     if self._low_balance_states.get(provider):
@@ -262,13 +326,14 @@ class INeedMoneyPlugin(Star):
                         )
                     self._low_balance_states[provider] = False
                     self._last_alert_at.pop(provider, None)
+                    self._save_alert_state()
                     continue
 
                 self._low_balance_states[provider] = True
                 if not self._alert_is_due(provider):
                     continue
                 if await self._send_low_balance_alert(provider, balance, threshold):
-                    self._last_alert_at[provider] = time.monotonic()
+                    self._mark_alerted(provider)
 
     async def _send_recovery_notice(
         self, provider: str, balance: Decimal, threshold: Decimal
@@ -286,7 +351,7 @@ class INeedMoneyPlugin(Star):
                 await self._recovery_text(provider, balance, threshold, session)
             )
             try:
-                sent = await self.context.send_message(session, chain)
+                sent = await self._notify_session(session, chain)
                 delivered = delivered or sent
                 if not sent:
                     logger.warning(
@@ -556,6 +621,126 @@ class INeedMoneyPlugin(Star):
                 current = current[int(index)]
         return current
 
+    async def _probe_budget(self, model: str) -> tuple[bool, str]:
+        """用最小请求探一次 derouter 的预算闸门；命中 402 budget_exceeded 就返回 True。"""
+        api_key = self._derouter_api_key()
+        base = (
+            self._string_config("derouter_chat_base_url", DEROUTER_CHAT_BASE_URL)
+            .strip()
+            .rstrip("/")
+        )
+        url = base + "/chat/completions"
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+        }
+        timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                ) as response:
+                    text = await response.text()
+                    if response.status == 402:
+                        try:
+                            data = json.loads(text)
+                        except json.JSONDecodeError:
+                            data = {}
+                        error = data.get("error") if isinstance(data, Mapping) else None
+                        detail = (
+                            error.get("message") if isinstance(error, Mapping) else text
+                        )
+                        return True, str(detail or "").strip()[:300]
+                    if not 200 <= response.status < 300:
+                        logger.info(
+                            "Budget probe for %s returned HTTP %s.",
+                            model,
+                            response.status,
+                        )
+                    return False, ""
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Budget probe request failed: %s", exc)
+            return False, ""
+
+    async def _budget_alert_text(
+        self, provider: str, model: str, detail: str, session: str | None = None
+    ) -> str:
+        # 人格改写会用 fields 校验事实值，所以这里必须给全 4 个标准字段；
+        # model / detail 只出现在模板文本里，不进校验字段。
+        balance = self._last_balances.get(provider) or Decimal("0")
+        try:
+            threshold = self._threshold_for(provider)
+        except BalanceQueryError:
+            threshold = Decimal("0")
+        fields = self._template_fields(provider, balance, threshold)
+        values = {
+            "account_name": fields["account_name"],
+            "model": model,
+            "detail": detail,
+        }
+        template = self._string_config(
+            "budget_alert_message_template", DEFAULT_BUDGET_ALERT_MESSAGE
+        )
+        try:
+            rendered_template = template.format(**values)
+        except (KeyError, ValueError):
+            rendered_template = DEFAULT_BUDGET_ALERT_MESSAGE.format(**values)
+        _template, persona_prompt = await self._persona_alert_context(session)
+        return await self._generate_persona_alert(
+            rendered_template, fields, persona_prompt, session
+        )
+
+    async def _send_budget_alert(self, provider: str, model: str, detail: str) -> bool:
+        sessions = self._string_list_config("notification_sessions")
+        if not sessions:
+            logger.warning("Budget 402 hit, but no notification sessions are configured.")
+            return False
+        delivered = False
+        for session in sessions:
+            chain = MessageChain().message(
+                await self._budget_alert_text(provider, model, detail, session)
+            )
+            self._append_receipt_images(chain)
+            try:
+                sent = await self._notify_session(session, chain)
+                delivered = delivered or sent
+                if not sent:
+                    logger.warning("Budget alert was not delivered to session %s.", session)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Failed to send budget alert to session %s.", session)
+        return delivered
+
+    async def _check_budget_probe(self, provider: str) -> None:
+        """每轮顺手探一下预算闸门：余额够但单次最坏成本超了也会 402，余额接口看不出来。"""
+        if provider != "derouter":
+            return
+        if not self.config.get("budget_probe_enabled", True):
+            return
+        model = (
+            self._string_config("budget_probe_model", "claude-opus-5").strip()
+            or "claude-opus-5"
+        )
+        hit, detail = await self._probe_budget(model)
+        state_key = provider + ":budget"
+        if not hit:
+            self._low_balance_states.pop(state_key, None)
+            return
+        logger.warning("[%s] budget_exceeded on model %s.", provider, model)
+        if not self._alert_is_due(state_key):
+            return
+        if await self._send_budget_alert(provider, model, detail):
+            self._mark_alerted(state_key)
+
     async def _send_low_balance_alert(
         self, provider: str, balance: Decimal, threshold: Decimal
     ) -> bool:
@@ -570,7 +755,7 @@ class INeedMoneyPlugin(Star):
             )
             self._append_receipt_images(chain)
             try:
-                sent = await self.context.send_message(session, chain)
+                sent = await self._notify_session(session, chain)
                 delivered = delivered or sent
                 if not sent:
                     logger.warning("Balance alert was not delivered to session %s.", session)
@@ -658,27 +843,47 @@ class INeedMoneyPlugin(Star):
         persona_id = conversation_persona_id
         persona_prompt = None
         persona_manager = getattr(self.context, "persona_manager", None)
-        if persona_manager is not None and hasattr(
+
+        # AstrBot 4.30 的 resolve_selected_persona 只认会话级/全局人格；
+        # Persona+ 插件把"按对话选择"的人格存在自己的 KV 里，这里先读它，
+        # 否则定时提醒会落到全局默认人格，生成的文案就不符合当前人设。
+        if persona_manager is not None and conversation_id:
+            try:
+                from astrbot.core import sp
+
+                plus_persona_id = await sp.get_async(
+                    "plugin",
+                    "railgun19457/astrbot_plugin_persona_plus",
+                    f"conversation_persona:{conversation_id}",
+                    None,
+                )
+            except Exception:
+                plus_persona_id = None
+            if isinstance(plus_persona_id, str) and plus_persona_id.strip():
+                plus_persona = None
+                getter = getattr(persona_manager, "get_persona_v3_by_id", None)
+                if callable(getter):
+                    try:
+                        plus_persona = getter(plus_persona_id.strip())
+                    except Exception:
+                        plus_persona = None
+                prompt_text = _persona_prompt_text(plus_persona)
+                if prompt_text:
+                    persona_id = plus_persona_id.strip()
+                    persona_prompt = prompt_text
+
+        if not persona_prompt and persona_manager is not None and hasattr(
             persona_manager, "resolve_selected_persona"
         ):
             try:
-                resolved_id, persona, _, _ = (
-                    await persona_manager.resolve_selected_persona(
-                        umo=session,
-                        conversation_persona_id=conversation_persona_id,
-                        platform_name=session.split(":", 1)[0],
-                    )
-                )
+                import inspect
+                resolver = persona_manager.resolve_selected_persona
+                kwargs = dict(umo=session, platform_name=session.split(":",1)[0])
+                if "conversation_persona_id" in inspect.signature(resolver).parameters:
+                    kwargs["conversation_persona_id"] = conversation_persona_id
+                resolved_id, persona, *_ = await resolver(**kwargs)
                 persona_id = resolved_id
-                if isinstance(persona, Mapping):
-                    persona_prompt = persona.get("prompt")
-                else:
-                    persona_prompt = getattr(persona, "prompt", None)
-                    if not persona_prompt:
-                        try:
-                            persona_prompt = persona["prompt"]
-                        except (KeyError, TypeError, IndexError):
-                            persona_prompt = None
+                persona_prompt = _persona_prompt_text(persona)
             except Exception:
                 logger.exception("Failed to resolve Persona details for %s.", session)
 
@@ -733,13 +938,17 @@ class INeedMoneyPlugin(Star):
                 provider_id,
             )
             prompt = (
-                "用当前 Persona 的语气，把下面这条余额提醒改写成一条可以直接发给用户的消息。\n"
-                "保留这些事实值，不要改动、四舍五入或翻译："
+                "请用你当前 Persona 的口吻，把下面这条余额提醒改写成一条可以直接发给用户的短消息。\n"
+                "硬性要求：\n"
+                "1. 必须原样保留这些事实值，不得改写、四舍五入、加千分位或翻译："
                 f"账户={fields['account_name']}，余额={fields['balance']}，"
-                f"阈值={fields['threshold']}，单位={fields['unit']}。\n\n"
+                f"阈值={fields['threshold']}，单位={fields['unit']}。\n"
+                "2. 只输出消息正文，不要解释、不要加引号或 Markdown。\n\n"
                 f"余额提醒模板：\n{rendered_template}"
             )
-            constrained_persona_prompt = f"{persona_prompt}\n\n用你的人格口吻直接说出这条消息，不要解释。"
+            constrained_persona_prompt = (
+                f"{persona_prompt}\n\n严格按照上面的人格设定说话，直接输出最终消息，不要解释。"
+            )
             response = await self.context.llm_generate(
                 chat_provider_id=provider_id,
                 prompt=prompt,
@@ -974,12 +1183,36 @@ class INeedMoneyPlugin(Star):
             raise BalanceQueryError(f"{source}不是有限数值")
         return balance
 
+    def _load_alert_state(self) -> dict[str, float]:
+        """冷却时间戳落地到文件，插件重载后不会归零（否则会重复提醒）。"""
+        try:
+            with open(ALERT_STATE_FILE, "r", encoding="utf-8") as fp:
+                data = json.load(fp)
+            if isinstance(data, Mapping):
+                return {str(k): float(v) for k, v in data.items()}
+        except FileNotFoundError:
+            pass
+        except Exception:
+            logger.warning("Failed to read alert state file.", exc_info=True)
+        return {}
+
+    def _save_alert_state(self) -> None:
+        try:
+            with open(ALERT_STATE_FILE, "w", encoding="utf-8") as fp:
+                json.dump(self._last_alert_at, fp, ensure_ascii=False, indent=1)
+        except Exception:
+            logger.warning("Failed to write alert state file.", exc_info=True)
+
+    def _mark_alerted(self, key: str) -> None:
+        self._last_alert_at[key] = time.time()
+        self._save_alert_state()
+
     def _alert_is_due(self, provider: str) -> bool:
         last_alert_at = self._last_alert_at.get(provider)
         if last_alert_at is None:
             return True
         cooldown = max(0, self._int_config("alert_cooldown_minutes", 360)) * 60
-        return time.monotonic() - last_alert_at >= cooldown
+        return time.time() - last_alert_at >= cooldown
 
     def _receipt_image_sources(self) -> list[str]:
         """Resolve every configured receipt code, keeping the upload order."""
@@ -1059,6 +1292,24 @@ class INeedMoneyPlugin(Star):
             return int(self.config.get(key, default))
         except (TypeError, ValueError):
             return default
+
+    THRESHOLD_KEY_BY_PROVIDER = {
+        "deepseek": "deepseek_low_balance_threshold",
+        "derouter": "derouter_low_balance_threshold",
+        "custom": "custom_low_balance_threshold",
+    }
+
+    def _threshold_for(self, provider: str) -> Decimal:
+        """按平台取告警阈值：该平台单独配了就用自己的（单位与平台一致），否则回退全局。"""
+        key = self.THRESHOLD_KEY_BY_PROVIDER.get(provider)
+        if key:
+            value = self._decimal_config(key, "-1")
+            if value >= 0:
+                return value
+        global_value = self._decimal_config("low_balance_threshold")
+        if global_value < 0:
+            raise BalanceQueryError("配置项 low_balance_threshold 不能小于 0")
+        return global_value
 
     def _decimal_config(self, key: str, default: str = "0") -> Decimal:
         try:

@@ -1,225 +1,325 @@
-{
-  "alert_message_template": {
-    "type": "text",
-    "description": "余额提醒模板",
-    "hint": "这是交给当前对话人格改写的预置模板，支持 {account_name}、{balance}、{threshold}、{unit} 这些占位符。",
-    "default": "[余额告警]\n{account_name} 当前余额为 {balance} {unit}，已低于告警阈值 {threshold} {unit}。\n请及时充值，避免服务中断。"
+﻿{
+ "alert_message_template": {
+  "type": "text",
+  "description": "余额提醒模板",
+  "hint": "这是交给当前对话人格改写的预置模板，支持 {account_name}、{balance}、{threshold}、{unit} 这些占位符。",
+  "default": "[余额告警]\n{account_name} 当前余额为 {balance} {unit}，已低于告警阈值 {threshold} {unit}。\n请及时充值，避免服务中断。"
+ },
+ "recovery_message_template": {
+  "type": "text",
+  "description": "余额恢复感谢模板",
+  "hint": "余额从低于阈值恢复到阈值以上时发送，并由当前对话人格改写。支持 {account_name}、{balance}、{threshold}、{unit} 占位符。",
+  "default": "[余额恢复]\n{account_name} 当前余额已恢复至 {balance} {unit}，高于告警阈值 {threshold} {unit}。\n感谢您的支持！"
+ },
+ "alert_temperature": {
+  "type": "float",
+  "description": "告警 AI 温度",
+  "hint": "用于控制告警文案的变化程度，范围 0 到 2；数值越高，表达越灵活。",
+  "default": 1.0
+ },
+ "enabled": {
+  "type": "bool",
+  "description": "启用余额监控",
+  "hint": "关闭后不会请求余额接口或主动发送提醒。",
+  "default": false
+ },
+ "deepseek_enabled": {
+  "type": "bool",
+  "description": "启用 DeepSeek 余额监控",
+  "hint": "开启后会定期查询 DeepSeek 余额并参与告警。",
+  "default": false
+ },
+ "deepseek_api_key": {
+  "type": "string",
+  "description": "DeepSeek API Key",
+  "hint": "粘贴 DeepSeek 平台生成的 API Key，例如 sk-...；无需填写 Bearer。此项仅遮罩 WebUI 显示，不会加密配置文件。",
+  "secret": true,
+  "default": ""
+ },
+ "deepseek_account_name": {
+  "type": "string",
+  "description": "DeepSeek 账户名称",
+  "hint": "用于余额查询结果和提醒文案中的账户名称。",
+  "default": "DeepSeek"
+ },
+ "derouter_enabled": {
+  "type": "bool",
+  "description": "启用 derouter 余额监控",
+  "hint": "开启后会定期查询 derouter 余额并参与告警。",
+  "default": false
+ },
+ "derouter_api_key": {
+  "type": "string",
+  "description": "derouter 密钥",
+  "hint": "粘贴 sk-ant-... 形式的账户密钥或客户密钥；无需填写 Bearer。",
+  "secret": true,
+  "default": ""
+ },
+ "derouter_key_type": {
+  "type": "string",
+  "description": "derouter 密钥类型",
+  "hint": "账户密钥查询账户可用余额（/balance）；客户密钥查询该密钥剩余额度（/sub-key/balance）。",
+  "options": [
+   "账户密钥",
+   "客户密钥"
+  ],
+  "default": "账户密钥"
+ },
+ "derouter_base_url": {
+  "type": "string",
+  "description": "derouter API 地址",
+  "hint": "默认 https://cf-api.derouter.ai，使用反向代理时再修改。",
+  "default": "https://cf-api.derouter.ai"
+ },
+ "derouter_account_name": {
+  "type": "string",
+  "description": "derouter 账户名称",
+  "hint": "用于余额查询结果和提醒文案中的账户名称。",
+  "default": "derouter"
+ },
+ "derouter_balance_unit": {
+  "type": "string",
+  "description": "derouter 余额单位",
+  "hint": "用于显示余额和告警阈值，derouter 默认使用 USD。",
+  "default": "USD"
+ },
+ "custom_enabled": {
+  "type": "bool",
+  "description": "启用自定义接口余额监控",
+  "hint": "仅在对接其他服务商时开启；需要自行填写接口地址和余额字段。",
+  "default": false
+ },
+ "custom_account_name": {
+  "type": "string",
+  "description": "自定义接口账户名称",
+  "hint": "用于余额查询结果和提醒文案中的账户名称。",
+  "default": "自定义 AI API"
+ },
+ "custom_balance_api_url": {
+  "type": "string",
+  "description": "余额 API 地址",
+  "hint": "填写完整的 http 或 https 地址。",
+  "default": ""
+ },
+ "custom_balance_api_method": {
+  "type": "string",
+  "description": "请求方法",
+  "options": [
+   "GET",
+   "POST"
+  ],
+  "default": "GET"
+ },
+ "custom_api_token": {
+  "type": "string",
+  "description": "接口令牌",
+  "hint": "填写请求头中的完整令牌值，例如 Bearer sk-...；不需要令牌时留空。",
+  "secret": true,
+  "default": ""
+ },
+ "custom_token_header_name": {
+  "type": "string",
+  "description": "令牌请求头名称",
+  "hint": "通常是 Authorization。",
+  "default": "Authorization"
+ },
+ "custom_headers_json": {
+  "type": "string",
+  "description": "额外请求头 JSON",
+  "hint": "可选。必须是字符串键和值组成的 JSON 对象，例如 {\"X-Account-ID\": \"123\"}。不要在此填写令牌。",
+  "default": "{}"
+ },
+ "custom_balance_api_body_json": {
+  "type": "string",
+  "description": "POST 请求体 JSON",
+  "hint": "仅 POST 请求使用；留空表示不发送 JSON 请求体。",
+  "default": ""
+ },
+ "custom_balance_json_path": {
+  "type": "string",
+  "description": "余额 JSON 路径",
+  "hint": "指定响应中的剩余余额字段。支持点号和数组索引，例如 data.balance、data.accounts[0].remaining 或 $.data.balance。",
+  "default": "data.balance"
+ },
+ "custom_balance_scale": {
+  "type": "float",
+  "description": "余额换算系数",
+  "hint": "最终余额 = 响应字段数值 x 此系数。接口已直接返回余额时保持 1。",
+  "default": 1.0
+ },
+ "custom_balance_unit": {
+  "type": "string",
+  "description": "自定义接口余额单位",
+  "hint": "用于显示余额和告警阈值，例如 USD、CNY。",
+  "default": "USD"
+ },
+ "platform": {
+  "type": "string",
+  "description": "旧版平台选择（自动迁移）",
+  "invisible": true,
+  "default": ""
+ },
+ "api_key": {
+  "type": "string",
+  "description": "旧版 DeepSeek Key（自动迁移）",
+  "secret": true,
+  "invisible": true,
+  "default": ""
+ },
+ "derouter_api": {
+  "type": "object",
+  "description": "旧版 derouter 配置（自动迁移）",
+  "invisible": true,
+  "items": {
+   "account_name": {
+    "type": "string",
+    "default": ""
+   },
+   "api_key": {
+    "type": "string",
+    "secret": true,
+    "default": ""
+   },
+   "key_type": {
+    "type": "string",
+    "default": ""
+   },
+   "base_url": {
+    "type": "string",
+    "default": ""
+   },
+   "balance_unit": {
+    "type": "string",
+    "default": ""
+   }
   },
-  "recovery_message_template": {
-    "type": "text",
-    "description": "余额恢复感谢模板",
-    "hint": "余额从低于阈值恢复到阈值以上时发送，并由当前对话人格改写。支持 {account_name}、{balance}、{threshold}、{unit} 占位符。",
-    "default": "[余额恢复]\n{account_name} 当前余额已恢复至 {balance} {unit}，高于告警阈值 {threshold} {unit}。\n感谢您的支持！"
-  },
-  "alert_temperature": {
+  "default": {}
+ },
+ "custom_api": {
+  "type": "object",
+  "description": "旧版自定义接口配置（自动迁移）",
+  "invisible": true,
+  "items": {
+   "account_name": {
+    "type": "string",
+    "default": ""
+   },
+   "balance_api_url": {
+    "type": "string",
+    "default": ""
+   },
+   "balance_api_method": {
+    "type": "string",
+    "default": ""
+   },
+   "api_token": {
+    "type": "string",
+    "secret": true,
+    "default": ""
+   },
+   "token_header_name": {
+    "type": "string",
+    "default": ""
+   },
+   "custom_headers_json": {
+    "type": "string",
+    "default": ""
+   },
+   "balance_api_body_json": {
+    "type": "string",
+    "default": ""
+   },
+   "balance_json_path": {
+    "type": "string",
+    "default": ""
+   },
+   "balance_scale": {
     "type": "float",
-    "description": "告警 AI 温度",
-    "hint": "用于控制告警文案的变化程度，范围 0 到 2；数值越高，表达越灵活。",
-    "default": 1.0
-  },
-  "enabled": {
-    "type": "bool",
-    "description": "启用余额监控",
-    "hint": "关闭后不会请求余额接口或主动发送提醒。",
-    "default": false
-  },
-  "deepseek_enabled": {
-    "type": "bool",
-    "description": "启用 DeepSeek 余额监控",
-    "hint": "开启后会定期查询 DeepSeek 余额并参与告警。",
-    "default": false
-  },
-  "deepseek_api_key": {
+    "default": 0.0
+   },
+   "balance_unit": {
     "type": "string",
-    "description": "DeepSeek API Key",
-    "hint": "粘贴 DeepSeek 平台生成的 API Key，例如 sk-...；无需填写 Bearer。此项仅遮罩 WebUI 显示，不会加密配置文件。",
-    "secret": true,
     "default": ""
+   }
   },
-  "deepseek_account_name": {
-    "type": "string",
-    "description": "DeepSeek 账户名称",
-    "hint": "用于余额查询结果和提醒文案中的账户名称。",
-    "default": "DeepSeek"
-  },
-  "derouter_enabled": {
-    "type": "bool",
-    "description": "启用 derouter 余额监控",
-    "hint": "开启后会定期查询 derouter 余额并参与告警。",
-    "default": false
-  },
-  "derouter_api_key": {
-    "type": "string",
-    "description": "derouter 密钥",
-    "hint": "粘贴 sk-ant-... 形式的账户密钥或客户密钥；无需填写 Bearer。",
-    "secret": true,
-    "default": ""
-  },
-  "derouter_key_type": {
-    "type": "string",
-    "description": "derouter 密钥类型",
-    "hint": "账户密钥查询账户可用余额（/balance）；客户密钥查询该密钥剩余额度（/sub-key/balance）。",
-    "options": ["账户密钥", "客户密钥"],
-    "default": "账户密钥"
-  },
-  "derouter_base_url": {
-    "type": "string",
-    "description": "derouter API 地址",
-    "hint": "默认 https://cf-api.derouter.ai，使用反向代理时再修改。",
-    "default": "https://cf-api.derouter.ai"
-  },
-  "derouter_account_name": {
-    "type": "string",
-    "description": "derouter 账户名称",
-    "hint": "用于余额查询结果和提醒文案中的账户名称。",
-    "default": "derouter"
-  },
-  "derouter_balance_unit": {
-    "type": "string",
-    "description": "derouter 余额单位",
-    "hint": "用于显示余额和告警阈值，derouter 默认使用 USD。",
-    "default": "USD"
-  },
-  "custom_enabled": {
-    "type": "bool",
-    "description": "启用自定义接口余额监控",
-    "hint": "仅在对接其他服务商时开启；需要自行填写接口地址和余额字段。",
-    "default": false
-  },
-  "custom_account_name": {
-    "type": "string",
-    "description": "自定义接口账户名称",
-    "hint": "用于余额查询结果和提醒文案中的账户名称。",
-    "default": "自定义 AI API"
-  },
-  "custom_balance_api_url": {
-    "type": "string",
-    "description": "余额 API 地址",
-    "hint": "填写完整的 http 或 https 地址。",
-    "default": ""
-  },
-  "custom_balance_api_method": {
-    "type": "string",
-    "description": "请求方法",
-    "options": ["GET", "POST"],
-    "default": "GET"
-  },
-  "custom_api_token": {
-    "type": "string",
-    "description": "接口令牌",
-    "hint": "填写请求头中的完整令牌值，例如 Bearer sk-...；不需要令牌时留空。",
-    "secret": true,
-    "default": ""
-  },
-  "custom_token_header_name": {
-    "type": "string",
-    "description": "令牌请求头名称",
-    "hint": "通常是 Authorization。",
-    "default": "Authorization"
-  },
-  "custom_headers_json": {
-    "type": "string",
-    "description": "额外请求头 JSON",
-    "hint": "可选。必须是字符串键和值组成的 JSON 对象，例如 {\"X-Account-ID\": \"123\"}。不要在此填写令牌。",
-    "default": "{}"
-  },
-  "custom_balance_api_body_json": {
-    "type": "string",
-    "description": "POST 请求体 JSON",
-    "hint": "仅 POST 请求使用；留空表示不发送 JSON 请求体。",
-    "default": ""
-  },
-  "custom_balance_json_path": {
-    "type": "string",
-    "description": "余额 JSON 路径",
-    "hint": "指定响应中的剩余余额字段。支持点号和数组索引，例如 data.balance、data.accounts[0].remaining 或 $.data.balance。",
-    "default": "data.balance"
-  },
-  "custom_balance_scale": {
-    "type": "float",
-    "description": "余额换算系数",
-    "hint": "最终余额 = 响应字段数值 x 此系数。接口已直接返回余额时保持 1。",
-    "default": 1.0
-  },
-  "custom_balance_unit": {
-    "type": "string",
-    "description": "自定义接口余额单位",
-    "hint": "用于显示余额和告警阈值，例如 USD、CNY。",
-    "default": "USD"
-  },
-  "platform": {
-    "type": "string",
-    "description": "旧版平台选择（自动迁移）",
-    "invisible": true,
-    "default": ""
-  },
-  "api_key": {
-    "type": "string",
-    "description": "旧版 DeepSeek Key（自动迁移）",
-    "secret": true,
-    "invisible": true,
-    "default": ""
-  },
-  "derouter_api": {
-    "type": "object",
-    "description": "旧版 derouter 配置（自动迁移）",
-    "invisible": true,
-    "items": {
-      "account_name": {"type": "string", "default": ""},
-      "api_key": {"type": "string", "secret": true, "default": ""},
-      "key_type": {"type": "string", "default": ""},
-      "base_url": {"type": "string", "default": ""},
-      "balance_unit": {"type": "string", "default": ""}
-    },
-    "default": {}
-  },
-  "custom_api": {
-    "type": "object",
-    "description": "旧版自定义接口配置（自动迁移）",
-    "invisible": true,
-    "items": {
-      "account_name": {"type": "string", "default": ""},
-      "balance_api_url": {"type": "string", "default": ""},
-      "balance_api_method": {"type": "string", "default": ""},
-      "api_token": {"type": "string", "secret": true, "default": ""},
-      "token_header_name": {"type": "string", "default": ""},
-      "custom_headers_json": {"type": "string", "default": ""},
-      "balance_api_body_json": {"type": "string", "default": ""},
-      "balance_json_path": {"type": "string", "default": ""},
-      "balance_scale": {"type": "float", "default": 0.0},
-      "balance_unit": {"type": "string", "default": ""}
-    },
-    "default": {}
-  },
-  "low_balance_threshold": {
-    "type": "float",
-    "description": "低余额告警阈值",
-    "hint": "单位与所选平台的余额单位一致。余额低于该数值时发送充值提醒。",
-    "default": 5.0
-  },
-  "poll_interval_minutes": {
-    "type": "int",
-    "description": "轮询间隔（分钟）",
-    "hint": "至少为 1 分钟。配置修改后下一轮查询生效。",
-    "default": 10
-  },
-  "alert_cooldown_minutes": {
-    "type": "int",
-    "description": "同一低余额状态的重复提醒间隔（分钟）",
-    "hint": "余额恢复到阈值及以上后，下次再次低于阈值会立即提醒。设为 0 时每次轮询都提醒。",
-    "default": 360
-  },
-  "notification_sessions": {
-    "type": "list",
-    "description": "允许接收提醒的会话列表",
-    "hint": "填入 unified_msg_origin。管理员在目标群聊或私聊发送 /余额监控会话 可获取。只会向此列表中的会话主动推送。",
-    "default": []
-  },
-  "receipt_code_image": {
-    "type": "file",
-    "description": "收款码图片（可多张）",
-    "hint": "低余额提醒中附带的收款码，可上传多张，例如不同平台的收款码，会按上传顺序全部发送。",
-    "file_types": ["png", "jpg", "jpeg", "webp"],
-    "default": []
-  }
+  "default": {}
+ },
+ "low_balance_threshold": {
+  "type": "float",
+  "description": "低余额告警阈值",
+  "hint": "单位与所选平台的余额单位一致。余额低于该数值时发送充值提醒。",
+  "default": 5.0
+ },
+ "poll_interval_minutes": {
+  "type": "int",
+  "description": "轮询间隔（分钟）",
+  "hint": "至少为 1 分钟。配置修改后下一轮查询生效。",
+  "default": 10
+ },
+ "alert_cooldown_minutes": {
+  "type": "int",
+  "description": "同一低余额状态的重复提醒间隔（分钟）",
+  "hint": "余额恢复到阈值及以上后，下次再次低于阈值会立即提醒。设为 0 时每次轮询都提醒。",
+  "default": 360
+ },
+ "notification_sessions": {
+  "type": "list",
+  "description": "允许接收提醒的会话列表",
+  "hint": "填入 unified_msg_origin。管理员在目标群聊或私聊发送 /余额监控会话 可获取。只会向此列表中的会话主动推送。",
+  "default": []
+ },
+ "receipt_code_image": {
+  "type": "file",
+  "description": "收款码图片（可多张）",
+  "hint": "低余额提醒中附带的收款码，可上传多张，例如不同平台的收款码，会按上传顺序全部发送。",
+  "file_types": [
+   "png",
+   "jpg",
+   "jpeg",
+   "webp"
+  ],
+  "default": []
+ },
+ "deepseek_low_balance_threshold": {
+  "type": "float",
+  "description": "DeepSeek 专用告警阈值（CNY）",
+  "hint": "单位 CNY。填 -1 表示沿用「低余额告警阈值」。",
+  "default": -1
+ },
+ "derouter_low_balance_threshold": {
+  "type": "float",
+  "description": "derouter 专用告警阈值（USD）",
+  "hint": "单位 USD。填 -1 表示沿用「低余额告警阈值」。",
+  "default": -1
+ },
+ "custom_low_balance_threshold": {
+  "type": "float",
+  "description": "自定义接口专用告警阈值",
+  "hint": "单位与自定义接口配置一致。填 -1 表示沿用「低余额告警阈值」。",
+  "default": -1
+ },
+ "budget_probe_enabled": {
+  "type": "bool",
+  "description": "402 预算探测",
+  "hint": "每轮用一次最小请求探 derouter 的预算闸门；命中 402 budget_exceeded 就发提醒（余额够也可能被拒，余额接口看不出来）。",
+  "default": true
+ },
+ "derouter_chat_base_url": {
+  "type": "string",
+  "description": "derouter 聊天接口地址",
+  "hint": "仅用于 402 探测，默认 https://api.derouter.ai/openai/v1",
+  "default": "https://api.derouter.ai/openai/v1"
+ },
+ "budget_probe_model": {
+  "type": "string",
+  "description": "402 探测用模型",
+  "hint": "填你实际在用的最贵模型，比如 claude-opus-5。",
+  "default": "claude-opus-5"
+ },
+ "budget_alert_message_template": {
+  "type": "text",
+  "description": "预算(402)提醒模板",
+  "hint": "支持 {account_name}、{model}、{detail} 占位符。",
+  "default": "[预算告警]\n{account_name} 的 {model} 请求被网关拒了：402 budget_exceeded\n{detail}\n余额看着还有，但不够一次 {model} 的最坏成本，充钱或者换便宜模型。"
+ }
 }
