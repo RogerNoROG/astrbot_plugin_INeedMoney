@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Inspect only the index. Never print matched content."""
+from pathlib import PurePosixPath
+import shutil
+import subprocess
+import sys
+
+
+def private(path):
+    name = PurePosixPath(path).name.lower()
+    if name in {".gh-token", "credentials.json", "config.local.json"}:
+        return True
+    if name.endswith((".pem", ".key", ".p12", ".pfx")):
+        return True
+    if name.endswith(".env.example"):
+        return False
+    if name.endswith(".env") or ".env." in name or ".env-" in name:
+        return True
+    return name in {"alert_state.json", "alert_state.json.tmp"} or path.startswith("receipts/")
+
+
+paths = subprocess.check_output([
+    "git", "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=ACMT", "-z",
+]).split(b"\0")
+if any(private(path.decode("utf-8", "surrogateescape")) for path in paths if path):
+    sys.exit("Private file staged. Review git diff --cached --name-only.")
+if not shutil.which("gitleaks"):
+    sys.exit("Install Gitleaks v8 with staged scan support before committing.")
+sys.exit(subprocess.call([
+    "gitleaks", "git", "--pre-commit", "--staged", "--redact=100",
+    "--no-banner", "--ignore-gitleaks-allow",
+]))

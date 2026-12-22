@@ -1,4 +1,4 @@
-﻿{
+{
  "alert_message_template": {
   "type": "text",
   "description": "余额提醒模板",
@@ -9,7 +9,7 @@
   "type": "text",
   "description": "余额恢复感谢模板",
   "hint": "余额从低于阈值恢复到阈值以上时发送，并由当前对话人格改写。支持 {account_name}、{balance}、{threshold}、{unit} 占位符。",
-  "default": "[余额恢复]\n{account_name} 当前余额已恢复至 {balance} {unit}，高于告警阈值 {threshold} {unit}。\n感谢您的支持！"
+  "default": "[余额恢复]\n{account_name} 当前余额已恢复至 {balance} {unit}，达到或高于告警阈值 {threshold} {unit}。\n感谢您的支持！"
  },
  "alert_temperature": {
   "type": "float",
@@ -98,7 +98,7 @@
  "custom_balance_api_url": {
   "type": "string",
   "description": "余额 API 地址",
-  "hint": "填写完整的 http 或 https 地址。",
+  "hint": "填写完整的 HTTPS 地址。仅本机回环 IP 允许 HTTP，接口不能重定向。",
   "default": ""
  },
  "custom_balance_api_method": {
@@ -301,8 +301,8 @@
  "budget_probe_enabled": {
   "type": "bool",
   "description": "402 预算探测",
-  "hint": "每轮用一次最小请求探 derouter 的预算闸门；命中 402 budget_exceeded 就发提醒（余额够也可能被拒，余额接口看不出来）。",
-  "default": true
+  "hint": "启用可能产生费用，每轮用一次最小请求探 derouter 的预算闸门；收到 HTTP 402 就发提醒（余额够也可能被拒，余额接口看不出来）。",
+  "default": false
  },
  "derouter_chat_base_url": {
   "type": "string",
@@ -320,6 +320,6 @@
   "type": "text",
   "description": "预算(402)提醒模板",
   "hint": "支持 {account_name}、{model}、{detail} 占位符。",
-  "default": "[预算告警]\n{account_name} 的 {model} 请求被网关拒了：402 budget_exceeded\n{detail}\n余额看着还有，但不够一次 {model} 的最坏成本，充钱或者换便宜模型。"
+  "default": "[预算告警]\n{account_name} 的 {model} 请求被网关拒了：HTTP 402\n{detail}\n余额看着还有，但不够一次 {model} 的最坏成本，充钱或者换便宜模型。"
  }
 }

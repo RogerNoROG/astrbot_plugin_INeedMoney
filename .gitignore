@@ -135,7 +135,6 @@ celerybeat.pid
 *.sage.py
 
 # Environments
-.env
 .envrc
 .venv
 env/
@@ -205,3 +204,22 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Local credentials, backup copies and machine-specific state
+.env
+.env.*
+*.env
+*.env.*
+*.env-*
+!.env.example
+!*.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.gh-token
+credentials.json
+config.local.json
+/alert_state.json
+/alert_state.json.tmp
+/receipts/

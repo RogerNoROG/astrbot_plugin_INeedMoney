@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from yarl import URL
 
 import aiohttp
 from astrbot.api import AstrBotConfig, logger
@@ -25,7 +25,7 @@ DEFAULT_ALERT_MESSAGE = (
 )
 DEFAULT_RECOVERY_MESSAGE = (
     "[余额恢复]\n{account_name} 当前余额已恢复至 {balance} {unit}，"
-    "高于告警阈值 {threshold} {unit}。\n感谢您的支持！"
+    "达到或高于告警阈值 {threshold} {unit}。\n感谢您的支持！"
 )
 DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 DEEPSEEK_CURRENCY = "CNY"
@@ -37,7 +37,7 @@ DEROUTER_CHAT_BASE_URL = "https://api.derouter.ai/openai/v1"
 ALERT_STATE_FILE = __file__.rsplit("/", 1)[0] + "/alert_state.json"
 DEFAULT_BUDGET_ALERT_MESSAGE = (
     "[预算告警]" + chr(10) +
-    "{account_name} 的 {model} 请求被网关拒了：402 budget_exceeded" + chr(10) +
+    "{account_name} 的 {model} 请求被网关拒了：HTTP 402" + chr(10) +
     "{detail}" + chr(10) +
     "余额看着还有，但不够一次 {model} 的最坏成本，充钱或者换便宜模型。"
 )
@@ -71,11 +71,25 @@ class BalanceQueryError(RuntimeError):
     """A user-actionable error while reading a provider balance."""
 
 
+def _validate_endpoint(value: str) -> None:
+    """Use the HTTP client's URL parser and never echo credential-bearing URLs."""
+    try:
+        url = URL(value)
+        if (url.host and url.user is None and url.password is None
+                and (url.scheme == "https" or (
+                    url.scheme == "http" and url.host in {"127.0.0.1", "::1"}
+                ))):
+            return
+    except ValueError:
+        pass
+    raise BalanceQueryError("接口需使用 HTTPS，只有本机回环 IP 可用 HTTP，地址中不能含账号密码")
+
+
 @register(
     "ineedmoney",
     "rog",
     "定时检查 AI API 余额，并在余额不足时主动发送充值提醒。",
-    "1.0.1",
+    "1.0.2",
 )
 class INeedMoneyPlugin(Star):
     """Monitor the balance of a supported AI provider and notify allowlisted chats."""
@@ -313,7 +327,7 @@ class INeedMoneyPlugin(Star):
                 try:
                     await self._check_budget_probe(provider)
                 except Exception:
-                    logger.exception("Budget probe failed for %s.", label)
+                    logger.warning("Budget probe failed for %s.", label)
 
                 if balance >= threshold:
                     if self._low_balance_states.get(provider):
@@ -355,13 +369,13 @@ class INeedMoneyPlugin(Star):
                 delivered = delivered or sent
                 if not sent:
                     logger.warning(
-                        "Recovery notice was not delivered to session %s.", session
+                        "Recovery notice was not delivered to session %s.", session[-4:]
                     )
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception(
-                    "Failed to send recovery notice to session %s.", session
+                logger.warning(
+                    "Failed to send recovery notice to session %s.", session[-4:]
                 )
         return delivered
 
@@ -382,6 +396,7 @@ class INeedMoneyPlugin(Star):
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.get(
                     DEEPSEEK_BALANCE_URL,
+                    allow_redirects=False,
                     headers={
                         "Accept": "application/json",
                         "Authorization": f"Bearer {api_key}",
@@ -398,8 +413,8 @@ class INeedMoneyPlugin(Star):
             raise
         except asyncio.TimeoutError as exc:
             raise BalanceQueryError("DeepSeek 余额接口请求超时") from exc
-        except aiohttp.ClientError as exc:
-            raise BalanceQueryError(f"无法连接 DeepSeek 余额接口：{exc}") from exc
+        except aiohttp.ClientError:
+            raise BalanceQueryError("无法连接 DeepSeek 余额接口") from None
 
         try:
             payload = json.loads(response_text)
@@ -455,9 +470,7 @@ class INeedMoneyPlugin(Star):
             .strip()
             .rstrip("/")
         )
-        parsed = urlparse(base_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise BalanceQueryError("derouter API 地址必须是有效的 http 或 https URL")
+        _validate_endpoint(base_url)
 
         is_customer_key = self._derouter_key_type() == "customer"
         endpoint = (
@@ -472,6 +485,7 @@ class INeedMoneyPlugin(Star):
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.get(
                     f"{base_url}{endpoint}",
+                    allow_redirects=False,
                     headers={
                         "Accept": "application/json",
                         "Authorization": f"Bearer {api_key}",
@@ -490,8 +504,8 @@ class INeedMoneyPlugin(Star):
             raise
         except asyncio.TimeoutError as exc:
             raise BalanceQueryError(f"{api_label} 请求超时") from exc
-        except aiohttp.ClientError as exc:
-            raise BalanceQueryError(f"无法连接 {api_label}：{exc}") from exc
+        except aiohttp.ClientError:
+            raise BalanceQueryError(f"无法连接 {api_label}") from None
 
         try:
             payload = json.loads(response_text)
@@ -501,7 +515,7 @@ class INeedMoneyPlugin(Star):
             raise BalanceQueryError(f"{api_label} 返回的数据格式无效")
         error = payload.get("error")
         if isinstance(error, str) and error.strip():
-            raise BalanceQueryError(f"{api_label} 返回错误：{error.strip()}")
+            raise BalanceQueryError(f"{api_label} 返回错误，请检查接口配置")
         return self._to_balance(payload.get(field), f"{api_label} 的 {field} 字段")
 
     async def _query_custom_balance(self) -> Decimal:
@@ -509,9 +523,7 @@ class INeedMoneyPlugin(Star):
         url = self._string_config("custom_balance_api_url").strip()
         if not url:
             raise BalanceQueryError("请先在自定义接口配置中填写余额 API 地址")
-        parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise BalanceQueryError("自定义余额 API 地址必须是有效的 http 或 https URL")
+        _validate_endpoint(url)
 
         method = self._string_config("custom_balance_api_method", "GET").strip().upper()
         if method not in {"GET", "POST"}:
@@ -523,7 +535,7 @@ class INeedMoneyPlugin(Star):
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.request(method, url, **request_kwargs) as response:
+                async with session.request(method, url, allow_redirects=False, **request_kwargs) as response:
                     response_text = await response.text()
                     if not 200 <= response.status < 300:
                         raise BalanceQueryError(
@@ -535,8 +547,8 @@ class INeedMoneyPlugin(Star):
             raise
         except asyncio.TimeoutError as exc:
             raise BalanceQueryError("自定义余额 API 请求超时") from exc
-        except aiohttp.ClientError as exc:
-            raise BalanceQueryError(f"无法连接自定义余额 API：{exc}") from exc
+        except aiohttp.ClientError:
+            raise BalanceQueryError("无法连接自定义余额 API") from None
 
         try:
             payload = json.loads(response_text)
@@ -622,13 +634,14 @@ class INeedMoneyPlugin(Star):
         return current
 
     async def _probe_budget(self, model: str) -> tuple[bool, str]:
-        """用最小请求探一次 derouter 的预算闸门；命中 402 budget_exceeded 就返回 True。"""
+        """用最小请求探一次 derouter 的预算闸门；命中 HTTP 402 就返回 True。"""
         api_key = self._derouter_api_key()
         base = (
             self._string_config("derouter_chat_base_url", DEROUTER_CHAT_BASE_URL)
             .strip()
             .rstrip("/")
         )
+        _validate_endpoint(base)
         url = base + "/chat/completions"
         payload = {
             "model": model,
@@ -640,23 +653,16 @@ class INeedMoneyPlugin(Star):
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     url,
+                    allow_redirects=False,
                     headers={
                         "Authorization": f"Bearer {api_key}",
                         "Content-Type": "application/json",
                     },
                     json=payload,
                 ) as response:
-                    text = await response.text()
                     if response.status == 402:
-                        try:
-                            data = json.loads(text)
-                        except json.JSONDecodeError:
-                            data = {}
-                        error = data.get("error") if isinstance(data, Mapping) else None
-                        detail = (
-                            error.get("message") if isinstance(error, Mapping) else text
-                        )
-                        return True, str(detail or "").strip()[:300]
+                        # Provider bodies may include billing identifiers or echoed keys.
+                        return True, "HTTP 402，请在服务商控制台核对预算和账户状态。"
                     if not 200 <= response.status < 300:
                         logger.info(
                             "Budget probe for %s returned HTTP %s.",
@@ -667,7 +673,7 @@ class INeedMoneyPlugin(Star):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Budget probe request failed: %s", exc)
+            logger.warning("Budget probe request failed: %s", type(exc).__name__)
             return False, ""
 
     async def _budget_alert_text(
@@ -713,18 +719,18 @@ class INeedMoneyPlugin(Star):
                 sent = await self._notify_session(session, chain)
                 delivered = delivered or sent
                 if not sent:
-                    logger.warning("Budget alert was not delivered to session %s.", session)
+                    logger.warning("Budget alert was not delivered to session %s.", session[-4:])
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("Failed to send budget alert to session %s.", session)
+                logger.warning("Failed to send budget alert to session %s.", session[-4:])
         return delivered
 
     async def _check_budget_probe(self, provider: str) -> None:
         """每轮顺手探一下预算闸门：余额够但单次最坏成本超了也会 402，余额接口看不出来。"""
         if provider != "derouter":
             return
-        if not self.config.get("budget_probe_enabled", True):
+        if not self.config.get("budget_probe_enabled", False):
             return
         model = (
             self._string_config("budget_probe_model", "claude-opus-5").strip()
@@ -735,7 +741,7 @@ class INeedMoneyPlugin(Star):
         if not hit:
             self._low_balance_states.pop(state_key, None)
             return
-        logger.warning("[%s] budget_exceeded on model %s.", provider, model)
+        logger.warning("[%s] HTTP 402 on model %s.", provider, model)
         if not self._alert_is_due(state_key):
             return
         if await self._send_budget_alert(provider, model, detail):
@@ -758,11 +764,11 @@ class INeedMoneyPlugin(Star):
                 sent = await self._notify_session(session, chain)
                 delivered = delivered or sent
                 if not sent:
-                    logger.warning("Balance alert was not delivered to session %s.", session)
+                    logger.warning("Balance alert was not delivered to session %s.", session[-4:])
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("Failed to send balance alert to session %s.", session)
+                logger.warning("Failed to send balance alert to session %s.", session[-4:])
         return delivered
 
     async def _alert_text(
@@ -837,7 +843,7 @@ class INeedMoneyPlugin(Star):
                 )
             conversation_persona_id = getattr(conversation, "persona_id", None)
         except Exception:
-            logger.exception("Failed to resolve persona for alert session %s.", session)
+            logger.warning("Failed to resolve persona for alert session %s.", session[-4:])
             return default_template, None
 
         persona_id = conversation_persona_id
@@ -885,12 +891,12 @@ class INeedMoneyPlugin(Star):
                 persona_id = resolved_id
                 persona_prompt = _persona_prompt_text(persona)
             except Exception:
-                logger.exception("Failed to resolve Persona details for %s.", session)
+                logger.warning("Failed to resolve Persona details for %s.", session[-4:])
 
         if not persona_prompt:
             logger.warning(
                 "Persona alert generation skipped for session %s: no Persona prompt resolved.",
-                session,
+                session[-4:],
             )
         return default_template, persona_prompt
 
@@ -927,14 +933,14 @@ class INeedMoneyPlugin(Star):
                     except (TypeError, json.JSONDecodeError):
                         logger.warning(
                             "Failed to read conversation history for alert session %s.",
-                            session,
+                            session[-4:],
                         )
             provider_id = await self.context.get_current_chat_provider_id(session)
             temperature = self._alert_temperature()
             logger.info(
                 "Generating Persona-based balance message in native conversation "
                 "for session %s with provider %s.",
-                session,
+                session[-4:],
                 provider_id,
             )
             prompt = (
@@ -971,7 +977,7 @@ class INeedMoneyPlugin(Star):
                 logger.info(
                     "Persona-based balance message generated and saved to native "
                     "conversation for session %s.",
-                    session,
+                    session[-4:],
                 )
                 return generated
             logger.warning(
@@ -980,7 +986,7 @@ class INeedMoneyPlugin(Star):
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("Failed to generate Persona-based balance message.")
+            logger.warning("Failed to generate Persona-based balance message.")
         return rendered_template
 
     @staticmethod
