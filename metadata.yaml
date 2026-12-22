@@ -1,5 +1,5 @@
 name: ineedmoney
-display_name: 给我打钱！
+display_name: 余额提醒
 desc: 定时检查 DeepSeek 或自定义 API 余额，并在余额不足时向指定会话发送充值提醒和收款码。
 short_desc: 给我打钱！金金金金金金，钱钱钱钱钱钱！
 version: v1.0.2
